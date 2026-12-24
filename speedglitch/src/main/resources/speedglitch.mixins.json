@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "com.example.speedglitch.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": ["FluidBlockMixin", "PlayerEntityMixin"],
+  "injectors": { "defaultRequire": 1 }
+}
