@@ -17,15 +17,13 @@ public class SpearConfig {
     public double baseDamagePerSpeed = 8.0;  // per block/tick above sprint speed
     public double damageMultiplier = 1.0;
     public double maxBonusDamage = 12.0;
-    public double snapStrikeDamage = 5.0;    // hit dealt when a long dash arrives
 
-    public double dashImpulse = 1.8;
-    public double maxSnapDistance = 12.0;
-    public int cooldownTicks = 60;
-
-    public boolean ghostModeEnabled = false;
-    public int ghostTicks = 12;
-    public double rubberBandChance = 0.0;    // 0.1 = 10% of dashes snap you back
+    public double strikeDamage = 16.0;       // 16 = 8 hearts, before speed bonus
+    public double strikeRange = 6.0;         // how close the ghost's aim must be
+    public int ghostMaxTicks = 200;          // then you snap back to your body
+    public double ghostMaxDistance = 40.0;
+    public int cooldownTicks = 100;
+    public double rubberBandChance = 0.0;    // 0.1 = 10% of strikes fail
 
     private static SpearConfig instance = new SpearConfig();
 

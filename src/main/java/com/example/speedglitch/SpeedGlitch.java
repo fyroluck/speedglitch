@@ -64,6 +64,9 @@ public class SpeedGlitch implements ModInitializer {
                 MomentumManager.reset(newPlayer));
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
                 MomentumManager.reset(handler.player));
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
+                SpearManager.leave(handler.player));
+        ServerLifecycleEvents.SERVER_STOPPING.register(SpearManager::endAll);
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             MomentumManager.clear();
             SpearManager.clear();

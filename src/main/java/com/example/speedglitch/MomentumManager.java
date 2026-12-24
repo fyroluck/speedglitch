@@ -63,7 +63,7 @@ public final class MomentumManager {
         apply(player, s.multiplier);
 
         boolean draining = s.idleTicks > SpeedGlitch.DECAY_DELAY_TICKS && s.multiplier > 1.0;
-        if ((moving || draining) && player.age % 2 == 0) showHud(player, s.multiplier, draining);
+        if ((moving || draining) && !player.getAbilities().flying && player.age % 2 == 0) showHud(player, s.multiplier, draining);
     }
 
     /** Slope of the SPEED_CURVE segment that the current multiplier is on. */
