@@ -1,8 +1,13 @@
 package com.example.speedglitch;
 
+import com.mojang.authlib.properties.Property;
+import com.mojang.datafixers.util.Pair;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.NbtComponent;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.mob.HostileEntity;
+import net.minecraft.network.packet.s2c.play.EntityEquipmentUpdateS2CPacket;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
@@ -21,6 +26,7 @@ import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,8 +47,7 @@ public final class SpearManager {
         ServerWorld world;
         Vec3d origin;
         int age;
-        boolean couldFly;
-        boolean wasFlying;
+        boolean struck;
 
         double peakSpeed() {
             double peak = 0;
@@ -70,16 +75,30 @@ public final class SpearManager {
         return data != null && data.copyNbt().contains(MARKER);
     }
 
-    public static float bonusDamage(ServerPlayerEntity player, LivingEntity victim) {
+    /** Right-click charge hits only. Speed is what kills. */
+    public static float chargeBonus(ServerPlayerEntity player) {
         State s = STATES.get(player.getUuid());
         if (s == null) return 0;
         SpearConfig config = SpearConfig.get();
-        double bonus = Math.max(0, s.peakSpeed() - SPRINT_SPEED)
-                * config.baseDamagePerSpeed * config.damageMultiplier;
-        return (float) Math.min(config.maxBonusDamage, bonus);
+        double bonus = Math.min(config.chargeMaxBonus,
+                Math.max(0, s.peakSpeed() - SPRINT_SPEED) * config.chargeDamagePerSpeed);
+        if (s.body != null && !s.struck) {
+            s.struck = true; // the body snaps over on the next tick
+            bonus += config.ghostStrikeBonus;
+        }
+        return (float) bonus;
     }
 
-    /** First jab leaves your body and goes ghost. Second jab strikes. */
+    public static boolean isGhost(Entity entity) {
+        State s = STATES.get(entity.getUuid());
+        return s != null && s.body != null;
+    }
+
+    public static boolean isBody(Entity entity) {
+        return STATES.values().stream().anyMatch(s -> s.body == entity);
+    }
+
+    /** Left-click: leave your body, or go back to it. It deals no damage. */
     public static void onStab(ServerPlayerEntity player) {
         State s = STATES.computeIfAbsent(player.getUuid(), id -> new State());
         if (s.body == null) {
@@ -87,7 +106,7 @@ public final class SpearManager {
                 leaveBody(player, s);
             }
         } else if (s.age >= 10) {
-            strike(player, s);
+            endGhost(player, s, true);
         }
     }
 
@@ -99,11 +118,21 @@ public final class SpearManager {
         ServerWorld world = (ServerWorld) player.getEntityWorld();
         Vec3d pos = player.getEntityPos();
         String tag = bodyTag(player);
-        // A vanilla mannequin wears your skin.
+        // A mannequin with your name and your exact skin.
+        String name = player.getName().getString();
+        StringBuilder skin = new StringBuilder();
+        for (Property property : player.getGameProfile().properties().get("textures")) {
+            skin.append(",properties:[{name:\"textures\",value:\"").append(property.value()).append('"');
+            if (property.signature() != null) {
+                skin.append(",signature:\"").append(property.signature()).append('"');
+            }
+            skin.append("}]");
+            break;
+        }
         String summon = String.format(Locale.ROOT,
-                "summon minecraft:mannequin %f %f %f {profile:{name:\"%s\"},Rotation:[%ff,%ff],"
-                        + "Invulnerable:1b,immovable:1b,NoGravity:1b,Tags:[\"%s\"]}",
-                pos.x, pos.y, pos.z, player.getName().getString(), player.getYaw(), player.getPitch(), tag);
+                "summon minecraft:mannequin %f %f %f {profile:{name:\"%s\"%s},Rotation:[%ff,%ff],"
+                        + "CustomName:\"%s\",CustomNameVisible:1b,hide_description:1b,immovable:1b,Tags:[\"%s\"]}",
+                pos.x, pos.y, pos.z, name, skin, player.getYaw(), player.getPitch(), name, tag);
         MinecraftServer server = world.getServer();
         server.getCommandManager().parseAndExecute(
                 server.getCommandSource().withWorld(world).withSilent(), summon);
@@ -119,35 +148,26 @@ public final class SpearManager {
         s.world = world;
         s.origin = pos;
         s.age = 0;
-        s.couldFly = player.getAbilities().allowFlying;
-        s.wasFlying = player.getAbilities().flying;
-        player.getAbilities().allowFlying = true;
-        player.getAbilities().flying = true;
-        player.sendAbilitiesUpdate();
+        s.struck = false;
         player.addStatusEffect(new StatusEffectInstance(
-                StatusEffects.INVISIBILITY, SpearConfig.get().ghostMaxTicks + 20, 0, false, false, true));
-        setVelocity(player, new Vec3d(0, 0.3, 0));
+                StatusEffects.INVISIBILITY, SpearConfig.get().ghostDurationTicks + 20, 0, false, false, true));
+        hideEquipment(player, true);
         effects(player);
     }
 
-    private static void strike(ServerPlayerEntity player, State s) {
-        SpearConfig config = SpearConfig.get();
-        LivingEntity target = findTarget(player, config.strikeRange);
-        if (target == null || player.getRandom().nextDouble() < config.rubberBandChance) {
-            endGhost(player, s, true); // missed: back to your body
-            return;
+    /** Other players get empty hands and armour, so an invisible ghost shows nothing. */
+    private static void hideEquipment(ServerPlayerEntity player, boolean hide) {
+        List<Pair<EquipmentSlot, ItemStack>> slots = new ArrayList<>();
+        for (EquipmentSlot slot : EquipmentSlot.values()) {
+            slots.add(Pair.of(slot, hide ? ItemStack.EMPTY : player.getEquippedStack(slot).copy()));
         }
-        ServerWorld world = s.world;
-        // Trail from the body to the ghost as the body snaps over.
-        Vec3d end = player.getEntityPos();
-        for (int i = 0; i <= 20; i++) {
-            Vec3d p = s.origin.lerp(end, i / 20.0);
-            world.spawnParticles(ParticleTypes.PORTAL, p.x, p.y + 1, p.z, 4, 0.1, 0.3, 0.1, 0.02);
+        EntityEquipmentUpdateS2CPacket packet = new EntityEquipmentUpdateS2CPacket(player.getId(), slots);
+        ServerWorld world = (ServerWorld) player.getEntityWorld();
+        for (ServerPlayerEntity other : world.getServer().getPlayerManager().getPlayerList()) {
+            if (other != player && other.getEntityWorld() == world) {
+                other.networkHandler.sendPacket(packet);
+            }
         }
-        endGhost(player, s, false);
-        target.damage(world, world.getDamageSources().playerAttack(player), (float) config.strikeDamage);
-        world.spawnParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY() + 1, target.getZ(),
-                3, 0.3, 0.3, 0.3, 0);
     }
 
     /** Removes the copy and makes the player solid again. */
@@ -155,13 +175,12 @@ public final class SpearManager {
         if (s.body == null) return;
         s.body.discard();
         s.body = null;
-        s.cooldownUntil = time + SpearConfig.get().cooldownTicks;
-        player.getAbilities().allowFlying = s.couldFly;
-        player.getAbilities().flying = s.wasFlying;
-        player.sendAbilitiesUpdate();
+        s.cooldownUntil = time + SpearConfig.get().ghostCooldownTicks;
         player.removeStatusEffect(StatusEffects.INVISIBILITY);
-        setVelocity(player, Vec3d.ZERO);
+        hideEquipment(player, false);
         if (returnToBody && player.getEntityWorld() == s.world) {
+            player.setVelocity(Vec3d.ZERO);
+            player.networkHandler.sendPacket(new EntityVelocityUpdateS2CPacket(player));
             player.requestTeleport(s.origin.x, s.origin.y, s.origin.z);
         }
         player.fallDistance = 0;
@@ -200,11 +219,6 @@ public final class SpearManager {
         return best;
     }
 
-    private static void setVelocity(ServerPlayerEntity player, Vec3d velocity) {
-        player.setVelocity(velocity);
-        player.networkHandler.sendPacket(new EntityVelocityUpdateS2CPacket(player));
-    }
-
     private static void effects(ServerPlayerEntity player) {
         ServerWorld world = (ServerWorld) player.getEntityWorld();
         double x = player.getX(), y = player.getY() + 1, z = player.getZ();
@@ -230,17 +244,29 @@ public final class SpearManager {
         s.age++;
         if (player.getEntityWorld() != s.world) {
             endGhost(player, s, false);
-        } else if (!player.isAlive() || s.age > config.ghostMaxTicks
-                || player.getEntityPos().distanceTo(s.origin) > config.ghostMaxDistance
-                || !isPhantomSpear(player.getMainHandStack())) { // no other weapons as a ghost
+        } else if (s.struck) {
+            // Trail from the body to you as the body snaps over.
+            Vec3d end = player.getEntityPos();
+            for (int i = 0; i <= 20; i++) {
+                Vec3d p = s.origin.lerp(end, i / 20.0);
+                s.world.spawnParticles(ParticleTypes.PORTAL, p.x, p.y + 1, p.z, 4, 0.1, 0.3, 0.1, 0.02);
+            }
+            endGhost(player, s, player.getRandom().nextDouble() < config.rubberBandChance);
+        } else if (!player.isAlive() || s.age > config.ghostDurationTicks
+                || player.getEntityPos().distanceTo(s.origin) > config.ghostRange
+                || !isPhantomSpear(player.getMainHandStack())) {
             endGhost(player, s, player.isAlive());
         } else {
-            if (s.age % 4 == 0) {
-                s.world.spawnParticles(ParticleTypes.SOUL, player.getX(), player.getY() + 1,
-                        player.getZ(), 2, 0.2, 0.4, 0.2, 0.01);
+            if (s.age % 10 == 0) {
+                hideEquipment(player, true);
+                // Hostile mobs near the body go for the body.
+                for (HostileEntity mob : s.world.getEntitiesByClass(HostileEntity.class,
+                        s.body.getBoundingBox().expand(16), LivingEntity::isAlive)) {
+                    if (mob.getTarget() == null || mob.getTarget() == player) mob.setTarget(s.body);
+                }
             }
-            player.sendMessage(Text.literal("Ghost form: jab to strike ("
-                    + (config.ghostMaxTicks - s.age) / 20 + "s)"), true);
+            player.sendMessage(Text.literal("Ghost form: hold right-click to charge ("
+                    + (config.ghostDurationTicks - s.age) / 20 + "s)"), true);
         }
     }
 

@@ -5,10 +5,12 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry;
 import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.Identifier;
 
 public class SpeedGlitch implements ModInitializer {
@@ -53,6 +55,14 @@ public class SpeedGlitch implements ModInitializer {
     @Override
     public void onInitialize() {
         SpearConfig.load();
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
+            // The body and the ghost can't be hurt.
+            if (SpearManager.isBody(entity) || SpearManager.isGhost(entity)) return false;
+            // Left-click with the Phantom Spear deals nothing; only the right-click charge does.
+            return !(source.getAttacker() instanceof ServerPlayerEntity player
+                    && source.getSource() == player && !player.isUsingItem()
+                    && SpearManager.isPhantomSpear(player.getMainHandStack()));
+        });
         ServerTickEvents.END_SERVER_TICK.register(SpearManager::tick);
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 SpearCommand.register(dispatcher));

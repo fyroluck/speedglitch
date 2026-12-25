@@ -13,11 +13,12 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 public class SpearDamageMixin {
     @ModifyVariable(method = "damage", at = @At("HEAD"), argsOnly = true)
     private float speedglitch$spearBonus(float amount, ServerWorld world, DamageSource source) {
-        // Direct melee hits only: the player is both the attacker and the thing that touched.
+        // Direct hits made while holding right-click (the charge).
         if (amount > 0 && source.getAttacker() instanceof ServerPlayerEntity player
                 && source.getSource() == player
-                && SpearManager.isPhantomSpear(player.getMainHandStack())) {
-            return amount + SpearManager.bonusDamage(player, (LivingEntity) (Object) this);
+                && player.isUsingItem() && !SpearManager.isBody((LivingEntity) (Object) this)
+                && SpearManager.isPhantomSpear(player.getActiveItem())) {
+            return amount + SpearManager.chargeBonus(player);
         }
         return amount;
     }

@@ -28,6 +28,7 @@ public final class MomentumManager {
     private static final class State {
         double multiplier = 1.0;
         int idleTicks;
+        int sinceSprint = 100;
         int stillTicks = STILL_GRACE_TICKS;
         Vec3d lastPos;
     }
@@ -45,17 +46,16 @@ public final class MomentumManager {
         // A jump of more than 10 blocks in one tick is a teleport, not running.
         s.stillTicks = moved > 0.05 && moved < 10 ? 0 : Math.min(s.stillTicks + 1, STILL_GRACE_TICKS);
         boolean moving = s.stillTicks < STILL_GRACE_TICKS;
-        boolean running = moving && player.isSprinting() && !player.hasVehicle()
-                && !player.isSpectator() && !player.getAbilities().flying && !player.isGliding();
+        boolean active = moving && !player.hasVehicle() && !player.isSpectator()
+                && !player.getAbilities().flying && !player.isGliding();
+        s.sinceSprint = player.isSprinting() ? 0 : Math.min(100, s.sinceSprint + 1);
 
-        // Wading cancels sprint in vanilla, so moving through water keeps the boost you have.
-        boolean wading = moving && s.multiplier > 1.0 && player.isTouchingWater() && !player.hasVehicle();
-
-        if (running) {
+        if (active) {
+            // Any movement keeps your speed. Turning around drops sprint briefly, so allow 2s.
             s.idleTicks = 0;
-            s.multiplier = Math.min(SpeedGlitch.MAX_MULTIPLIER, s.multiplier + gainPerTick(s.multiplier));
-        } else if (wading) {
-            s.idleTicks = 0;
+            if (s.sinceSprint <= 40) {
+                s.multiplier = Math.min(SpeedGlitch.MAX_MULTIPLIER, s.multiplier + gainPerTick(s.multiplier));
+            }
         } else if (++s.idleTicks > SpeedGlitch.DECAY_DELAY_TICKS) {
             s.multiplier = Math.max(1.0, s.multiplier - SpeedGlitch.DRAIN_PER_TICK);
         }

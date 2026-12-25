@@ -14,16 +14,13 @@ public class SpearConfig {
     public String itemName = "Phantom Spear";
     public String itemId = "minecraft:diamond_spear";
 
-    public double baseDamagePerSpeed = 8.0;  // per block/tick above sprint speed
-    public double damageMultiplier = 1.0;
-    public double maxBonusDamage = 12.0;
-
-    public double strikeDamage = 16.0;       // 16 = 8 hearts, before speed bonus
-    public double strikeRange = 6.0;         // how close the ghost's aim must be
-    public int ghostMaxTicks = 200;          // then you snap back to your body
-    public double ghostMaxDistance = 40.0;
-    public int cooldownTicks = 100;
-    public double rubberBandChance = 0.0;    // 0.1 = 10% of strikes fail
+    public double chargeDamagePerSpeed = 40.0; // per block/tick above sprint speed
+    public double chargeMaxBonus = 60.0;
+    public double ghostStrikeBonus = 10.0;      // extra when you hit as a ghost
+    public int ghostDurationTicks = 600;
+    public double ghostRange = 96.0;
+    public int ghostCooldownTicks = 100;
+    public double rubberBandChance = 0.0;       // 0.1 = 10% of ghost hits snap you back
 
     private static SpearConfig instance = new SpearConfig();
 
