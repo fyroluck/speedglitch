@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.attachment.v1.AttachmentType;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -28,8 +29,14 @@ public class SpeedGlitch implements ModInitializer {
     public static final boolean ENABLE_FAST_SWIM = true;
     /** Top speed, relative to normal sprinting. */
     public static final double MAX_MULTIPLIER = 3.5;
-    /** How long you can stop sprinting before speed starts draining. */
-    public static final int DECAY_DELAY_TICKS = 100;
+    /** Only running where you look builds full speed. 0.8 is about 37 degrees either side. */
+    public static final double FORWARD_DOT = 0.8;
+    /** Share of the normal gain while strafing or running backwards. */
+    public static final double SIDEWAYS_GAIN = 0.1;
+    /** How long you can stand still before speed starts draining. */
+    public static final int DECAY_DELAY_TICKS = 200;
+    /** False: dying takes the glitch away until it is granted again. */
+    public static final boolean KEEP_ON_DEATH = false;
     /** Multiplier lost per tick while draining. */
     public static final double DRAIN_PER_TICK = 0.025;
 
@@ -44,9 +51,12 @@ public class SpeedGlitch implements ModInitializer {
     public static final double BOOSTED_STEP_HEIGHT = 1.0;
     // ========================================================================
 
-    /** Who has the glitch. Saved with the player and kept through death. */
+    /** Who has the glitch. Saved with the player. */
     public static final AttachmentType<Boolean> ENABLED = AttachmentRegistry.create(
-            id("enabled"), builder -> builder.persistent(Codec.BOOL).copyOnDeath());
+            id("enabled"), builder -> {
+                builder.persistent(Codec.BOOL);
+                if (KEEP_ON_DEATH) builder.copyOnDeath();
+            });
 
     public static Identifier id(String path) {
         return Identifier.of(MOD_ID, path);
@@ -59,10 +69,11 @@ public class SpeedGlitch implements ModInitializer {
             // The body and the ghost can't be hurt.
             if (SpearManager.isBody(entity) || SpearManager.isGhost(entity)) return false;
             // Left-click with the Phantom Spear deals nothing; only the right-click charge does.
-            return !(source.getAttacker() instanceof ServerPlayerEntity player
-                    && source.getSource() == player && !player.isUsingItem()
-                    && SpearManager.isPhantomSpear(player.getMainHandStack()));
+            ServerPlayerEntity player = SpearManager.directAttacker(source);
+            return player == null || player.isUsingItem()
+                    || !SpearManager.isPhantomSpear(player.getMainHandStack());
         });
+        ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> SpearManager.onEntityLoad(entity));
         ServerTickEvents.END_SERVER_TICK.register(SpearManager::tick);
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 SpearCommand.register(dispatcher));

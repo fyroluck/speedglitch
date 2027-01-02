@@ -28,17 +28,23 @@ public class SpearConfig {
         return instance;
     }
 
-    public static void load() {
+    /** Returns false, keeping the old settings, if the file cannot be used. */
+    public static boolean load() {
         Gson gson = new GsonBuilder().setPrettyPrinting().create();
         Path path = FabricLoader.getInstance().getConfigDir().resolve("speedglitch.json");
         try {
             if (Files.exists(path)) {
                 SpearConfig loaded = gson.fromJson(Files.readString(path), SpearConfig.class);
-                if (loaded != null) instance = loaded;
+                if (loaded == null || loaded.commandName == null || loaded.itemName == null || loaded.itemId == null) {
+                    throw new IllegalArgumentException("the file is empty or a name is null");
+                }
+                instance = loaded;
             }
             Files.writeString(path, gson.toJson(instance));
+            return true;
         } catch (IOException | RuntimeException e) {
             System.err.println("[speedglitch] Could not read " + path + ": " + e.getMessage());
+            return false;
         }
     }
 }

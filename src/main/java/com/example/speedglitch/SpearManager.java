@@ -9,9 +9,10 @@ import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.network.packet.s2c.play.EntityEquipmentUpdateS2CPacket;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.network.packet.s2c.play.EntityVelocityUpdateS2CPacket;
@@ -27,14 +28,16 @@ import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class SpearManager {
     private static final String MARKER = "speedglitch_phantom_spear";
+    private static final String BODY_TAG_PREFIX = "sg_body_";
     /** Blocks per tick of an ordinary sprint. Only speed above this adds damage. */
     private static final double SPRINT_SPEED = 0.3;
 
@@ -48,6 +51,7 @@ public final class SpearManager {
         Vec3d origin;
         int age;
         boolean struck;
+        StatusEffectInstance oldInvisibility; // from a potion, given back afterwards
 
         double peakSpeed() {
             double peak = 0;
@@ -56,7 +60,9 @@ public final class SpearManager {
         }
     }
 
-    private static final Map<UUID, State> STATES = new HashMap<>();
+    private static final Map<UUID, State> STATES = new ConcurrentHashMap<>();
+    /** Tagged mannequins that just loaded. Any that are not a current body get removed. */
+    private static final List<Entity> LOADED_BODIES = new ArrayList<>();
     private static long time;
 
     public static ItemStack createSpear() {
@@ -82,11 +88,36 @@ public final class SpearManager {
         SpearConfig config = SpearConfig.get();
         double bonus = Math.min(config.chargeMaxBonus,
                 Math.max(0, s.peakSpeed() - SPRINT_SPEED) * config.chargeDamagePerSpeed);
-        if (s.body != null && !s.struck) {
-            s.struck = true; // the body snaps over on the next tick
-            bonus += config.ghostStrikeBonus;
-        }
+        if (s.body != null && !s.struck) bonus += config.ghostStrikeBonus;
         return (float) bonus;
+    }
+
+    /** Called only when the hit really did damage. The body snaps over on the next tick. */
+    public static void onChargeHit(ServerPlayerEntity player) {
+        State s = STATES.get(player.getUuid());
+        if (s != null && s.body != null) s.struck = true;
+    }
+
+    /** The player who dealt this damage with their own hands, or null. Thorns does not count. */
+    public static ServerPlayerEntity directAttacker(DamageSource source) {
+        return source.getAttacker() instanceof ServerPlayerEntity player && source.getSource() == player
+                && !source.isOf(DamageTypes.THORNS) ? player : null;
+    }
+
+    /** Pearls, commands and snapping back are not speed. */
+    public static void onTeleport(ServerPlayerEntity player) {
+        State s = STATES.get(player.getUuid());
+        if (s == null) return;
+        s.lastPos = null;
+        Arrays.fill(s.speeds, 0);
+    }
+
+    public static boolean hasBodyTag(Entity entity) {
+        return entity.getCommandTags().stream().anyMatch(tag -> tag.startsWith(BODY_TAG_PREFIX));
+    }
+
+    public static void onEntityLoad(Entity entity) {
+        if (hasBodyTag(entity)) LOADED_BODIES.add(entity);
     }
 
     public static boolean isGhost(Entity entity) {
@@ -111,7 +142,7 @@ public final class SpearManager {
     }
 
     private static String bodyTag(ServerPlayerEntity player) {
-        return "sg_body_" + player.getUuid().toString().replace("-", "");
+        return BODY_TAG_PREFIX + player.getUuid().toString().replace("-", "");
     }
 
     private static void leaveBody(ServerPlayerEntity player, State s) {
@@ -149,6 +180,8 @@ public final class SpearManager {
         s.origin = pos;
         s.age = 0;
         s.struck = false;
+        StatusEffectInstance current = player.getStatusEffect(StatusEffects.INVISIBILITY);
+        s.oldInvisibility = current == null ? null : new StatusEffectInstance(current);
         player.addStatusEffect(new StatusEffectInstance(
                 StatusEffects.INVISIBILITY, SpearConfig.get().ghostDurationTicks + 20, 0, false, false, true));
         hideEquipment(player, true);
@@ -177,6 +210,13 @@ public final class SpearManager {
         s.body = null;
         s.cooldownUntil = time + SpearConfig.get().ghostCooldownTicks;
         player.removeStatusEffect(StatusEffects.INVISIBILITY);
+        StatusEffectInstance old = s.oldInvisibility;
+        s.oldInvisibility = null;
+        if (old != null && (old.isInfinite() || old.getDuration() > s.age)) {
+            player.addStatusEffect(new StatusEffectInstance(StatusEffects.INVISIBILITY,
+                    old.isInfinite() ? StatusEffectInstance.INFINITE : old.getDuration() - s.age,
+                    old.getAmplifier(), old.isAmbient(), old.shouldShowParticles(), old.shouldShowIcon()));
+        }
         hideEquipment(player, false);
         if (returnToBody && player.getEntityWorld() == s.world) {
             player.setVelocity(Vec3d.ZERO);
@@ -196,29 +236,6 @@ public final class SpearManager {
         server.getPlayerManager().getPlayerList().forEach(SpearManager::leave);
     }
 
-    /** The living thing closest to the crosshair, within range and in sight. */
-    private static LivingEntity findTarget(ServerPlayerEntity player, double range) {
-        ServerWorld world = (ServerWorld) player.getEntityWorld();
-        Vec3d eye = player.getEyePos();
-        Vec3d look = player.getRotationVec(1.0F);
-        LivingEntity best = null;
-        double bestDot = 0.95; // about 18 degrees from the crosshair
-        for (LivingEntity entity : world.getEntitiesByClass(LivingEntity.class,
-                player.getBoundingBox().expand(range),
-                e -> e != player && e.isAlive() && !e.isSpectator())) {
-            if (entity instanceof PlayerEntity other
-                    && (other.isCreative() || !player.shouldDamagePlayer(other))) continue;
-            Vec3d to = entity.getBoundingBox().getCenter().subtract(eye);
-            if (to.length() > range || !player.canSee(entity)) continue;
-            double dot = to.normalize().dotProduct(look);
-            if (dot > bestDot) {
-                best = entity;
-                bestDot = dot;
-            }
-        }
-        return best;
-    }
-
     private static void effects(ServerPlayerEntity player) {
         ServerWorld world = (ServerWorld) player.getEntityWorld();
         double x = player.getX(), y = player.getY() + 1, z = player.getZ();
@@ -229,6 +246,10 @@ public final class SpearManager {
 
     public static void tick(MinecraftServer server) {
         time++;
+        for (Entity entity : LOADED_BODIES) {
+            if (!isBody(entity)) entity.discard();
+        }
+        LOADED_BODIES.clear();
         for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             State s = STATES.computeIfAbsent(player.getUuid(), id -> new State());
             Vec3d pos = player.getEntityPos();
@@ -244,6 +265,8 @@ public final class SpearManager {
         s.age++;
         if (player.getEntityWorld() != s.world) {
             endGhost(player, s, false);
+        } else if (s.body.isRemoved()) { // its chunk unloaded
+            endGhost(player, s, true);
         } else if (s.struck) {
             // Trail from the body to you as the body snaps over.
             Vec3d end = player.getEntityPos();
@@ -271,6 +294,7 @@ public final class SpearManager {
     }
 
     public static void clear() {
+        LOADED_BODIES.clear();
         STATES.clear();
     }
 }

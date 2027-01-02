@@ -10,10 +10,10 @@ import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
 
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class MomentumManager {
     private static final Identifier SPEED_ID = SpeedGlitch.id("momentum");
@@ -31,9 +31,10 @@ public final class MomentumManager {
         int sinceSprint = 100;
         int stillTicks = STILL_GRACE_TICKS;
         Vec3d lastPos;
+        boolean forward;
     }
 
-    private static final Map<UUID, State> STATES = new HashMap<>();
+    private static final Map<UUID, State> STATES = new ConcurrentHashMap<>();
 
     public static void tick(ServerPlayerEntity player) {
         if (!player.getAttachedOrElse(SpeedGlitch.ENABLED, false) || !player.isAlive()) return;
@@ -41,6 +42,12 @@ public final class MomentumManager {
         State s = STATES.computeIfAbsent(player.getUuid(), uuid -> new State());
         Vec3d pos = player.getEntityPos();
         double moved = s.lastPos == null ? 0 : Math.hypot(pos.x - s.lastPos.x, pos.z - s.lastPos.z);
+        if (moved > 0.05) {
+            // Compare the direction of travel with where the player is looking.
+            double yaw = Math.toRadians(player.getYaw());
+            double dot = (-Math.sin(yaw) * (pos.x - s.lastPos.x) + Math.cos(yaw) * (pos.z - s.lastPos.z)) / moved;
+            s.forward = dot > SpeedGlitch.FORWARD_DOT;
+        }
         s.lastPos = pos;
 
         // A jump of more than 10 blocks in one tick is a teleport, not running.
@@ -54,7 +61,8 @@ public final class MomentumManager {
             // Any movement keeps your speed. Turning around drops sprint briefly, so allow 2s.
             s.idleTicks = 0;
             if (s.sinceSprint <= 40) {
-                s.multiplier = Math.min(SpeedGlitch.MAX_MULTIPLIER, s.multiplier + gainPerTick(s.multiplier));
+                s.multiplier = Math.min(SpeedGlitch.MAX_MULTIPLIER, s.multiplier
+                        + gainPerTick(s.multiplier) * (s.forward ? 1.0 : SpeedGlitch.SIDEWAYS_GAIN));
             }
         } else if (++s.idleTicks > SpeedGlitch.DECAY_DELAY_TICKS) {
             s.multiplier = Math.max(1.0, s.multiplier - SpeedGlitch.DRAIN_PER_TICK);
@@ -63,7 +71,8 @@ public final class MomentumManager {
         apply(player, s.multiplier);
 
         boolean draining = s.idleTicks > SpeedGlitch.DECAY_DELAY_TICKS && s.multiplier > 1.0;
-        if ((moving || draining) && !player.getAbilities().flying && player.age % 2 == 0) showHud(player, s.multiplier, draining);
+        if ((moving || draining) && !player.getAbilities().flying && player.age % 2 == 0
+                && !SpearManager.isGhost(player)) showHud(player, s.multiplier, draining);
     }
 
     /** Slope of the SPEED_CURVE segment that the current multiplier is on. */
